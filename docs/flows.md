@@ -4,11 +4,15 @@ description: 'Record an interactive run once and replay it forever as a git-chec
 icon: repeat
 ---
 
-A **flow** is a recorded interactive run that Reticle stores as JSON under `.reticle/flows/` and replays forever with no AI model in the loop. Steps are anchored on **meaning** (a testid, a signal, or an auto-derived component + source location), never on a `eXX` ref or a coordinate, so they survive refactors; when an anchor does drift, `reticle_flow_replay` names what changed and `reticle_verify { action: "heal" }` can rebind it.
+A **flow** is a recorded interactive run that Reticle stores as JSON under `.reticle/flows/` and replays with no AI model in the loop. Steps use semantic anchors rather than volatile `eXX` refs or coordinates. Anchors can survive some refactors; when one drifts, replay reports what changed and `reticle_verify { action: "heal" }` can propose a rebind.
 
 Reticle turns an interactive run into a **git-checked, replayable program** stored under `.reticle/`. Flows are anchored on **meaning** (testid + signal), not volatile element refs or coordinates, so they survive refactors, and when an anchor does drift, Reticle tells you _why_ and can repair it. This is what makes Reticle "the project's living test suite a human seeds and an agent maintains."
 
 > All of this is on-disk and human-readable, so flows are reviewed in PRs and diffed like code.
+
+## Tool surfaces and notation
+
+Examples use `tool({ ... })` as shorthand for an MCP tool name and its arguments object, not JavaScript to paste into a shell. `reticle_verify` and `reticle_act_and_wait` are on the default surface. The recording, annotation, contract and named-flow tools below are on the **extended surface**: start the daemon with `RETICLE_ADVERTISE_ALL_TOOLS=1` and call them through `reticle_run`. The default nine do not advertise `reticle_run`. Use `reticle_tools` to inspect the surface available to your client.
 
 ## The `.reticle/` directory
 
@@ -41,39 +45,42 @@ Then persist it to disk so it's committed and any agent can read it:
 
 | Tool | What it does |
 | --- | --- |
-| `reticle_capabilities()` | the live testable surface `{ testids, signals, stores, flows }` |
-| `reticle_contract_save()` | write the live capabilities to `.reticle/contract.json` (versioned, diffable) |
+| `reticle_run({ tool: "reticle_capabilities", args: {} })` | the live testable surface `{ testids, signals, stores, flows }` |
+| `reticle_run({ tool: "reticle_contract_save", args: {} })` | write the live capabilities to `.reticle/contract.json` (versioned, diffable) |
 
 ## Create a flow
 
-**(a) Agent-recorded.** The agent drives, then saves:
+**(a) Agent-recorded.** A drive can be saved automatically when the session ends. To name a recording deliberately, use the extended surface. Start the recording, drive a consequence-checked action, annotate its intended outcome, stop it, and save it:
 
 ```jsonc
-reticle_record {action:"start"}({ recordingName: "create-task" })
-reticle_act({ ref: "e7", action: "click" })        // … drive the golden path …
-reticle_record {action:"stop"}({ recordingName: "create-task" })
-reticle_flow_save({ flowName: "create-task" })          // → .reticle/flows/create-task.json
+reticle_run({ tool: "reticle_record", args: { action: "start", recordingName: "create-task" } })
+// Find the button with reticle_look { action: "find" }; use its returned ref below.
+reticle_act_and_wait({ ref: "e7", action: "click", until: { kind: "signal", name: "task:created" } })
+reticle_run({ tool: "reticle_annotate", args: { flow: "create-task", kind: "success-state", signal: "task:created" } })
+reticle_run({ tool: "reticle_record", args: { action: "stop", recordingName: "create-task" } })
+reticle_run({ tool: "reticle_flow_save", args: { flowName: "create-task", intent: "Create a task" } })
 ```
 
-**(b) Human-recorded (the recorder toolbar).** With the presenter on (`present: true`), the floating panel hosts a recorder: a human clicks the golden path in the page and Reticle captures each interaction as a **semantic-anchored** step (testid, else role+name), then persists it via `reticle_flow_save_recorded`. The agent then runs and maintains it. _(First cut: structured annotations only, see below; free natural-language annotations are future work.)_
+Here `e7` is illustrative: use the ref returned by the live page, and declare a signal your app actually emits. `flowName` selects the recording; optionally pass `saveAs` to choose a different filename. Check the save result's assertion grade: actions alone do not prove the intended outcome.
+
+**(b) Human-recorded (the recorder toolbar).** With the presenter on (`present: true`), the floating panel hosts a recorder: a human clicks the golden path in the page and Reticle captures each interaction as a semantic-anchored step. Persist it with `reticle_run({ tool: "reticle_flow_save_recorded", args: { flowName: "create-task" } })` on the extended surface. The agent can then replay it. Annotations are structured; free natural-language annotations are not compiled into predicates.
 
 ### What a flow file looks like
 
-```jsonc
+```json
 {
   "version": 1,
   "name": "create-task",
+  "createdAt": 1700000000000,
   "steps": [
-    { "tool": "reticle_act", "anchor": { "testid": "add-task" }, "action": "click" },
     {
       "tool": "reticle_act",
-      "anchor": { "testid": "add-task" },
+      "anchor": { "kind": "testid", "value": "add-task" },
       "action": "click",
-      "expect": { "signal": "task:added" },
-    },
+      "expect": { "signal": "task:created" }
+    }
   ],
-  "dynamic": [], // anchors whose CONTENT must not be asserted (LLM output)
-  "success": { "signal": "saved" },
+  "success": { "signal": "task:created" }
 }
 ```
 
@@ -82,9 +89,9 @@ Each step binds to a **semantic anchor**, never a `eXX` ref: a `testid`/`signal`
 ## Run a flow
 
 ```jsonc
-reticle_flow {action:"list"}()                                    // → flows on disk
-reticle_flow {action:"load"}({ flowName: "create-task" })   // → the flow JSON
-reticle_flow_replay({ flowName: "create-task" }) // re-resolve each anchor against the LIVE DOM, run it
+reticle_run({ tool: "reticle_flow", args: { action: "list" } })
+reticle_run({ tool: "reticle_flow", args: { action: "load", flowName: "create-task" } })
+reticle_run({ tool: "reticle_flow_replay", args: { flowName: "create-task" } })
 ```
 
 **Watch it replay on the page.** When the presenter is on (`present: true`), a replay isn't silent. Each step drives the real page, so the synthetic cursor flies to the element, the focus ring lands, and the activity log streams the journey live. You (or a teammate) literally watch the saved journey re-walk itself on your app, then see the verdict land. It's the fastest way to _see_ that a flow still works, not just read a green checkmark.
@@ -95,7 +102,9 @@ reticle_flow_replay({ flowName: "create-task" }) // re-resolve each anchor again
 - `drift`: an anchor missed (a testid was renamed, or a signal never fired). The result is **legible**, never a blind failure: `{ step, anchor, drift: { reasonKind: "testid_not_found", nearest: "send-message" } }`. (This is the "whose fault is it" principle.)
 - `error`: the flow file is missing/invalid, or a resolved action failed. Runtime failures include the failed step and a top-level error envelope.
 
-A testid-_preserving_ refactor (you moved markup but kept the testids) still replays green. A step whose element has **no testid** is anchored on its component + source location (`{ kind: "component", component, source: { file, line } }`), an auto-derived stable anchor, so a flow records cleanly with zero hand-added testids and replay re-resolves it via `reticle_query by:'component'`.
+An `ok` replay can also carry `unverifiable` when the flow asserts no consequence; it is not proof that the feature works.
+
+A testid-_preserving_ refactor can keep an anchor resolvable. When available, a component + source location (`{ kind: "component", component, source: { file, line } }`) can anchor a step without a testid; replay resolves the anchor against the live page.
 
 ### The decision envelope: what to do next, not just pass/fail
 
@@ -140,7 +149,7 @@ reticle_verify({ action: "heal", flowName: "create-task", apply: true })  // rew
 // → { status: "healed", applied: true, proposals: [...] }
 ```
 
-With `apply: false` the flow file is **never modified**; you get the proposed diff to review. With `apply: true` Reticle rewrites the drifted anchor(s) to the confident nearest match and a subsequent replay passes. A drift with **no** confident nearest match leaves the file untouched.
+With `apply: false` the flow file is **never modified**; you get the proposed diff to review. With `apply: true` Reticle checks confident rebinds before writing. A broken declared success consequence is refused; a flow with only step-level consequences may need a subsequent replay to check those steps. A drift with **no** confident nearest match leaves the file untouched.
 
 ## Annotations (structured)
 
@@ -158,15 +167,15 @@ With `apply: false` the flow file is **never modified**; you get the proposed di
 
 | Tool | Args | Returns |
 | --- | --- | --- |
-| `reticle_contract_save` | `{ sessionId? }` | writes `.reticle/contract.json` |
-| `reticle_record {action:"start"}` / `reticle_record {action:"stop"}` | `{ recordingName }` | start/stop capturing the agent's acts |
-| `reticle_flow_save` | `{ flowName }` | persist the recording → `.reticle/flows/<flowName>.json` |
-| `reticle_flow_save_recorded` | `{ flowName? }` | persist a human-recorded (toolbar) flow |
-| `reticle_flow {action:"list"}` | `{}` | flows on disk |
-| `reticle_flow {action:"load"}` | `{ flowName }` | the flow JSON |
-| `reticle_flow_replay` | `{ flowName }` | `{ status, steps, decision? }` (decision on drift/fail) |
+| `reticle_run` → `reticle_contract_save` | `args: { sessionId? }` | writes `.reticle/contract.json` |
+| `reticle_run` → `reticle_record` | `args: { action: "start" \| "stop", recordingName }` | start/stop capturing the agent's acts |
+| `reticle_run` → `reticle_flow_save` | `args: { flowName, saveAs?, intent? }` | persist a named recording |
+| `reticle_run` → `reticle_flow_save_recorded` | `args: { flowName? }` | persist a human-recorded (toolbar) flow |
+| `reticle_run` → `reticle_flow` | `args: { action: "list" }` | flows on disk |
+| `reticle_run` → `reticle_flow` | `args: { action: "load", flowName }` | the flow JSON |
+| `reticle_run` → `reticle_flow_replay` | `args: { flowName }` | `{ status, steps, decision?, unverifiable? }` |
 | `reticle_verify {action:"flows"}` | `{ names?, sessionId? }` | suite verdict `{ status, passed, failed, failures[] }` |
 | `reticle_verify { action: "heal" }` | `{ flowName, apply? }` | propose / apply nearest-match rebind |
-| `reticle_annotate` | `{ kind, … }` | compile a structured annotation into the flow |
+| `reticle_run` → `reticle_annotate` | `args: { flow?, kind, … }` | compile a structured annotation into the recording |
 
 > Flow `name` must be a single safe path segment (no `/`, `\`, `..`, or leading dot).
