@@ -29,7 +29,7 @@ import { join } from 'node:path';
 
 /** What the client side of this install has been observed doing on this port. */
 export const AttachState = {
-  /** No client has started Reticle's MCP server here, as far as this record goes. */
+  /** No long-lived MCP proxy (`reticle mcp`) has started on this port, as far as this record goes. */
   NEVER_ATTACHED: 'never-attached',
   /** A client started it and never asked for the tool list — the state that needs a restart. */
   NEVER_ENUMERATED: 'never-enumerated',
@@ -86,9 +86,10 @@ const NEVER_CALLED_ACTION =
   'This record is per port, not per client.';
 
 const NEVER_ATTACHED_ACTION =
-  'no MCP client has started Reticle on this port, so either the server is not registered with your ' +
-  'client or nothing has attached since this record began — register it with `npx ' +
-  '@reticlehq/server init`, then restart your MCP client and run status again.';
+  'no long-lived MCP proxy has attached to Reticle on this port since this record began, so either ' +
+  'the server is not registered with your client or your client has not started it since this ' +
+  'record began — register it with `npx @reticlehq/server init`, then restart your MCP client and ' +
+  'run status again.';
 
 interface AttachRecord {
   /** A client started the MCP server on this port. */

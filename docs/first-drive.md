@@ -78,14 +78,15 @@ node server/dist/command/cli.js verify "" --port 4400 \
 
 ## 3. Drive it properly, with the tools
 
-If your editor has the Reticle MCP server, the same app is now drivable. The four calls worth knowing, in the order you actually use them:
+If your editor has the Reticle MCP server, the same app is now drivable. The default surface is nine tools: `reticle_look`, `reticle_act`, `reticle_act_and_wait`, `reticle_assert`, `reticle_navigate`, `reticle_observe`, `reticle_session`, `reticle_verify`, `reticle_tools`. The calls worth knowing first, in the order you actually use them:
 
-- `reticle_snapshot`: what is on the page
-- `reticle_query { by: "testid", value: "..." }`: find one thing, cheaply
+- `reticle_look { action: "page" }` (the default): what is on the page
+- `reticle_look { action: "find", by: "testid", value: "..." }`: find one thing, cheaply
 - `reticle_act_and_wait { ref, action, until }` (**the one that produces a verdict**)
-- `reticle_observe`: everything the page did, when you need the evidence
+- `reticle_observe { action: "network" }` (or `"console"` / `"events"`): everything the page did, when you need the evidence
+- `reticle_assert { predicate }`: a verdict on its own, without an act. `reticle_verify { action: "flows" }` replays whatever you have saved
 
-`reticle_act` moves the app and proves nothing. A drive that ends without `act_and_wait` or `reticle_assert` has no result, however many calls it made.
+`reticle_act` moves the app and proves nothing. A drive that ends without `act_and_wait` or `reticle_assert` has no result, however many calls it made. Older standalone names (`reticle_snapshot`, `reticle_query`, `reticle_wait_for`, `reticle_sessions`, …) are now actions on these nine; `reticle_tools` prints the live surface and the mapping.
 
 ## 4. Read a spec, then run one
 

@@ -14,32 +14,30 @@ If you changed anything at all, run `pnpm format:check && pnpm lint && pnpm type
 
 ## 0. Last verified
 
-Every gate below was executed end to end against `main` on **2026-08-12** (macOS, M-series, `v2.6.0`), except the four re-run for the v3.1.0 release review on **2026-09-16** (macOS, M-series, `feat/v3.1.0`): `verify`, `test:e2e`, `gate:install` and `lint:docs`. A green row means somebody watched it go green, not that it is supposed to be green. A row nobody has watched since v2.6.0 is a row making a claim about a different codebase.
-
-**Rows marked ↻ were re-measured on 2026-09-09** (macOS, M-series, this branch). The numbers they replace were wrong by a lot, and wrong in the way that is hardest to notice: `test:unit` was recorded here as "5,725 tests / 613 files" and, forty lines further down in the same file, as "4,315 tests". Two copies of one number, neither derived from anything. The battery was 33 in one row and 32 in another, against 38 spec files on disk.
-
-A ↻ row's COUNT was re-derived; a ↻ row's ✅ is still the August sweep unless the row says otherwise. `test:unit` was actually re-run (`turbo run test:unit test:guards --force`, then `pnpm test:bench`, summed from vitest's own per-package output). The battery's spec count was recounted from `ORDER` and `DESKTOP` in `apps/e2e/run.mjs` cross-checked against `ls apps/e2e/specs`; **it was not re-run**, so its ✅ and its wall clock are still August's.
+Every gate below was executed end to end against `main` in the **2026-12-19** sweep (macOS, arm64, `v3.1.0`, `main`), except `test:integration`, `test:e2e:desktop` and `matrix:compat --only cursor`, which were not re-run in that sweep. A green row means somebody watched it go green, not that it is supposed to be green. Counts are derived from the tools' own output: vitest's per-package summaries for `test:unit` plus the bench harness, and the run logs for `test:e2e`, `gate:conformance`, `gate:install` and `bench`.
 
 | Gate | Result | Wall clock |
 | --- | --- | --- |
 | `pnpm build` | ✅ | ~40s |
 | `pnpm lint` (+ both guard self-tests) | ✅ | ~15s |
 | `pnpm typecheck` | ✅ | ~10s |
-| ↻ `pnpm test:unit` | ✅ **9,210 tests / 934 files** across 10 packages plus the bench harness | ~70s |
+| `pnpm test:unit` | ✅ **11,357 tests (1 skipped) / 1,227 files** across 14 packages plus the bench harness (15 files, 253 tests) | ~70s |
 | `pnpm format:check` | ✅ | ~10s |
-| `pnpm test:integration` | ✅ **14/14**, re-measured 2026-09-11 | 17s |
-| ↻ `pnpm test:e2e` | ✅ **39/39 specs, 334 checks**, re-measured 2026-09-11 | **490s** (Aug) |
-| `pnpm test:e2e:desktop` | ✅ **3/3** (Electron 22, electron-vite 6, Tauri 17), 2026-09-11; see the Tauri note below | 58s |
-| `node apps/e2e/soak.mjs --self-check` | ✅ | `<1s` |
-| `node apps/e2e/matrix.mjs --self-check` | ✅ | `<1s` |
+| `pnpm test:integration` | ✅ **14/14**, last measured 2026-09-11 | 17s |
+| `pnpm test:e2e` | ✅ **39/39 specs, 331 checks**, 2026-12-19 | **351s** |
+| `pnpm gate:conformance` | ✅ web + desktop: earned none, absent 5/6, not asked 4, cross-surface 4/4, 2026-12-19 | ~35s |
+| `pnpm gate:install` | ✅ **10/10 scaffolds** (9 checks each), 2026-12-19 | **315s** |
+| `pnpm test:e2e:desktop` | ✅ **3/3** (Electron 22, electron-vite 6, Tauri 17), last measured 2026-09-11; see the Tauri note below | 58s |
+| `node apps/e2e/soak.mjs --self-check` | ✅ (2026-12-19) | `<1s` |
+| `node apps/e2e/matrix.mjs --self-check` | ✅ (2026-12-19) | `<1s` |
 | `pnpm matrix:compat --only cursor` | ✅ 4/4 | ~10s |
-| `pnpm bench` | ✅ 10/10 (**was failing before this sweep**, see below) | 279s |
+| `pnpm bench` | ✅ 10/10 replay pass, 2026-12-19 | **246s** |
 
 **`pnpm bench` was broken and nobody knew.** `suite-rre.mjs` recorded four flows that asserted no observable consequence and then demanded a `pass` verdict from whole-suite replay, which correctly grades an assertion-free suite `unverifiable`. The product got more honest about false greens; the benchmark measuring it did not follow, so the whole run aborted at script 9 of 10 and `replay-determinism` never ran at all. Each flow now carries a success oracle.
 
 That paragraph used to end "**nothing in CI runs it**, so it can only rot silently", and it is left here because it is the reason the `bench` job below exists. It is no longer true: `ci.yml` has a `bench` job that runs `pnpm bench:full` then `pnpm bench:gate`, path-routed on the files that can move token cost. What is still true is the narrower claim in section 4: `bench/` as a whole is measurement, and only the replay + observation-cost numbers are gated.
 
-**`pnpm gate:install` was run on 2026-09-11 and passed 10/10 scaffolds**, which is a stronger claim than this paragraph used to make. It matters this release because `pnpm -r publish` selects **thirteen** packages and two of them gained a `prepack` during v3; the gate is the only thing that runs those prepacks against a real registry.
+**`pnpm gate:install` passed 10/10 scaffolds on 2026-12-19** (and on 2026-09-11 before it), which is a stronger claim than this paragraph used to make. It matters this release because `pnpm -r publish` selects **thirteen** packages and two of them gained a `prepack` during v3; the gate is the only thing that runs those prepacks against a real registry.
 
 The Windows and Rust jobs are still **not** run here: they are CI-only. They are green on `main` per the last CI run, which is a weaker claim than every row above and is stated that way on purpose.
 
@@ -96,7 +94,7 @@ Each gate exists because the ones above it are blind to something. That blindnes
 | **Integration** | `pnpm test:integration` | real headless Chromium: browser pool, crash isolation, framework adapters, `withReticle` | the MCP surface, the daemon | `e2e` |
 | **Web e2e battery** | `pnpm test:e2e` | **39** specs against 3 booted servers and a real browser (the tool surface, the daemon lifecycle, transport faults, telemetry, trace shape), plus the soak | desktop runtimes; the install | `e2e` |
 | **Desktop battery** | `pnpm test:e2e:desktop` | two real Electron main processes (plain Vite + electron-vite) and a **packaged** Tauri binary, driven headless | web-only paths | `desktop-e2e` |
-| **Conformance** | `pnpm gate:conformance` | drives the published specification's scenarios against this implementation on a real browser AND a real Electron shell, scoring every verdict through the spec's own `adjudicate` rather than Reticle's kernel | the seven scenarios no fixture can plant, reported ABSENT, plus the four above the claimed profile, reported `not asked` | ~3 min; runs in CI as the `conformance` job, path-routed on the protocol, the suite, the realm and the two fixture apps |
+| **Conformance** | `pnpm gate:conformance` | drives the published specification's scenarios against this implementation on a real browser AND a real Electron shell, scoring every verdict through the spec's own `adjudicate` rather than Reticle's kernel | the scenarios no fixture can plant (5 reported ABSENT on the web subject and 6 on desktop in the 2026-12-19 run), plus the four above the claimed profile, reported `not asked` | ~35s in the 2026-12-19 sweep; runs in CI as the `conformance` job, path-routed on the protocol, the suite, the realm and the two fixture apps |
 | **Install gate** | `pnpm gate:install` | scaffolds **10** pristine apps across 2 OSes (20 cells), publishes this checkout to a local Verdaccio, lets `init` install itself, boots each app in a real browser, polls for a session that advertised capabilities | install _complexity_; see [`fixtures.md`](./fixtures.md) | `install-gate` |
 | **Matrix records** | `pnpm matrix:validate` | every submitted client-compat record is well-formed | whether the client actually works | `matrix-records` |
 | **Windows** | (CI only) | that the code runs at all on the majority platform | e2e; Windows is unit-only | `windows` |

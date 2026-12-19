@@ -28,6 +28,7 @@ RETICLE_PKG="@reticlehq/server"
 # The floor the package declares in `engines`. Repeated here because nothing can read package.json
 # before Node exists; `engines` stays the source of truth and this is the pre-Node echo of it.
 NODE_MIN_MAJOR=20
+NODE_MIN_MINOR=11
 STATE_DIR="${RETICLE_STATE_DIR:-$HOME/.reticle}"
 
 say() { printf '%s\n' "$*" >&2; }
@@ -54,7 +55,7 @@ note_failure() {
 check_node() {
   command -v node >/dev/null 2>&1 || {
     note_failure runtime_ready no_node
-    die "Node $NODE_MIN_MAJOR+ is required and no \`node\` was found.
+    die "Node $NODE_MIN_MAJOR.$NODE_MIN_MINOR+ is required and no \`node\` was found.
 
   macOS   brew install node
   Linux   https://nodejs.org/en/download/package-manager
@@ -63,11 +64,19 @@ check_node() {
 Reticle does not install a runtime for you. A piped script that puts a language toolchain on your
 machine without asking is not something you should run, from us or from anybody."
   }
-  major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
-  [ "$major" -ge "$NODE_MIN_MAJOR" ] || {
+  # Both segments against the floor in server/package.json `engines` ("^20.11" is not the same as
+  # "20 or newer"): a major-only check lets 20.0-20.10 through and npm then refuses on engines.
+  version="$(node -p 'process.versions.node' 2>/dev/null || echo 0.0.0)"
+  major="${version%%.*}"
+  minor="${version#*.}"
+  minor="${minor%%.*}"
+  case "$major" in '' | *[!0-9]*) major=0 ;; esac
+  case "$minor" in '' | *[!0-9]*) minor=0 ;; esac
+  if [ "$major" -lt "$NODE_MIN_MAJOR" ] ||
+    { [ "$major" -eq "$NODE_MIN_MAJOR" ] && [ "$minor" -lt "$NODE_MIN_MINOR" ]; }; then
     note_failure runtime_ready node_too_old
-    die "Node $major is too old -- Reticle needs $NODE_MIN_MAJOR or newer."
-  }
+    die "Node $major.$minor is too old -- Reticle needs $NODE_MIN_MAJOR.$NODE_MIN_MINOR or newer."
+  fi
 }
 
 install_cli() {

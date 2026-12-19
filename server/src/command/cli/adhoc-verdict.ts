@@ -54,8 +54,17 @@ export interface AdhocVerdictOptions {
    */
   sessionId?: string;
   token?: string;
+  /**
+   * How long the assert phase keeps retrying while a reloaded page comes back, after navigate's
+   * own arrival wait has finished (ms). `reticle verify --timeout` passes its budget here.
+   * Defaults to RELOAD_RETRY_TIMEOUT_MS.
+   */
+  timeoutMs?: number;
   /** Injected so a test does not need a live daemon. */
   connect?: (endpoint: URL) => Promise<ToolCaller>;
+  /** Injected with `sleep` so a test can drive the retry loop without spending wall clock. */
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /** The narrow slice of an MCP client this needs — one call, then close. */
@@ -66,6 +75,39 @@ export interface ToolCaller {
 
 /** `verified` is the only field that decides the exit code. Everything else is for the reader. */
 const PROVED = 'yes';
+
+/**
+ * How long the navigate→assert sequence keeps trying to reach a reloading page.
+ *
+ * Every navigate tears the document down, and the SDK's socket goes with it. The session is back
+ * within a moment on a production build and within seconds on a dev-server rebuild — but a
+ * one-shot assert fired straight after navigate lands in that gap and is refused with "no browser
+ * session connected", which reads as an app that is not running unless the sequence waits.
+ */
+const RELOAD_RETRY_TIMEOUT_MS = 5_000;
+
+/** How often to re-ask while the page is coming back. A tool call, not a busy loop. */
+const RELOAD_RETRY_INTERVAL_MS = 100;
+
+/**
+ * Refusals that mean "the tab is between two documents", not "the assertion failed".
+ *
+ * Only the errors the daemon throws while its session map is mid-reload: the socket dropped
+ * (`session disconnected`), the map is momentarily empty (`no browser session connected`), the
+ * pinned id has just been replaced (`no connected session with id`), or the new connection
+ * displaced the old one (`session replaced by a newer connection`). Anything else is a real
+ * answer — a failed predicate, bad arguments — and retrying it would only burn the budget.
+ */
+const TRANSIENT_DISCONNECTS: readonly RegExp[] = [
+  /no browser session connected/i,
+  /no connected session with id/i,
+  /session disconnected/i,
+  /session replaced by a newer connection/i,
+];
+
+function isTransientDisconnect(message: string): boolean {
+  return TRANSIENT_DISCONNECTS.some((pattern) => pattern.test(message));
+}
 
 function endpointFor(port: number, token: string | undefined): URL {
   const url = new URL(`http://${LOOPBACK_HOST}:${String(port)}${MCP_SSE_PATH}`);
@@ -84,6 +126,29 @@ async function connectOverSse(endpoint: URL): Promise<ToolCaller> {
   };
 }
 
+/** The first JSON-object text part a result carries, when one parses and `accept` takes it. */
+function objectFromText(
+  result: unknown,
+  accept: (parsed: Record<string, unknown>) => boolean = () => true,
+): Record<string, unknown> | undefined {
+  const content = (result as { content?: unknown } | undefined)?.content;
+  if (!Array.isArray(content)) return undefined;
+  for (const part of content) {
+    const text = (part as { text?: unknown }).text;
+    if ('string' !== typeof text) continue;
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if ('object' === typeof parsed && null !== parsed && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>;
+        if (accept(record)) return record;
+      }
+    } catch {
+      /* Not JSON; the next part may still be. */
+    }
+  }
+  return undefined;
+}
+
 /** The verdict object an MCP tool result carries, or undefined when the shape is not one. */
 function verdictOf(result: unknown): Record<string, unknown> | undefined {
   const structured = (result as { structuredContent?: unknown } | undefined)?.structuredContent;
@@ -98,23 +163,18 @@ function verdictOf(result: unknown): Record<string, unknown> | undefined {
 
 /** The verdict object inside an MCP text part, when the result carried it there instead. */
 function verdictFromText(result: unknown): Record<string, unknown> | undefined {
-  const content = (result as { content?: unknown } | undefined)?.content;
-  if (!Array.isArray(content)) return undefined;
-  for (const part of content) {
-    const text = (part as { text?: unknown }).text;
-    if ('string' !== typeof text) continue;
-    try {
-      const parsed: unknown = JSON.parse(text);
-      // Only a shape that actually carries a verdict — anything else stays `unknown`, which is the
-      // honest answer for a result this function could not read.
-      if ('object' === typeof parsed && null !== parsed && 'verified' in parsed) {
-        return parsed;
-      }
-    } catch {
-      /* Not JSON; the next part may still be. */
-    }
+  // Only a shape that actually carries a verdict — anything else stays `unknown`, which is the
+  // honest answer for a result this function could not read.
+  return objectFromText(result, (parsed) => 'verified' in parsed);
+}
+
+/** Whatever object a tool answered with, structured or as text. */
+function payloadOf(result: unknown): Record<string, unknown> | undefined {
+  const structured = (result as { structuredContent?: unknown } | undefined)?.structuredContent;
+  if ('object' === typeof structured && null !== structured && !Array.isArray(structured)) {
+    return structured as Record<string, unknown>;
   }
-  return undefined;
+  return objectFromText(result);
 }
 
 /**
@@ -142,6 +202,37 @@ function refusalText(result: unknown): string | undefined {
   }
 }
 
+/** The retry budget and the clock it is measured on; injected so tests need no real timers. */
+interface ReloadRetry {
+  deadline: number;
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+}
+
+/**
+ * Ask for the verdict, retrying only while the refusal says the page is mid-reload.
+ *
+ * The navigate and the assert are two calls over the same connection, and the reload the first
+ * one caused can take the session away between them. Retrying on a transient disconnect turns
+ * that gap back into the one answer the caller asked for instead of an `unknown` about a healthy
+ * page. A real verdict, or a refusal that is not about the reload, returns immediately.
+ */
+async function assertAcrossReload(
+  caller: ToolCaller,
+  predicate: unknown,
+  target: Record<string, unknown>,
+  retry: ReloadRetry,
+): Promise<unknown> {
+  for (;;) {
+    const result = await caller.call(ReticleTool.ASSERT, { predicate, ...target });
+    const refusal = refusalText(result);
+    if (refusal === undefined || !isTransientDisconnect(refusal)) return result;
+    const remaining = retry.deadline - retry.now();
+    if (remaining <= 0) return result;
+    await retry.sleep(Math.min(RELOAD_RETRY_INTERVAL_MS, remaining));
+  }
+}
+
 /**
  * Navigate (optionally) and assert, against the daemon already on this port.
  *
@@ -151,6 +242,10 @@ function refusalText(result: unknown): string | undefined {
  */
 export async function runAdhocVerdict(options: AdhocVerdictOptions): Promise<AdhocVerdict> {
   const connect = options.connect ?? connectOverSse;
+  const now = options.now ?? ((): number => Date.now());
+  const sleep =
+    options.sleep ??
+    ((ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms)));
   let caller: ToolCaller;
   try {
     caller = await connect(endpointFor(options.port, options.token));
@@ -169,10 +264,25 @@ export async function runAdhocVerdict(options: AdhocVerdictOptions): Promise<Adh
     // Spread rather than set: an explicit `sessionId: undefined` is a key the tools reject as an
     // unknown parameter, which would turn "no tab named" into a refusal.
     const pin = options.sessionId === undefined ? {} : { sessionId: options.sessionId };
+    /** The session to assert against: the caller's pin, unless navigate saw the tab arrive anew. */
+    let target: Record<string, unknown> = pin;
     if (options.url !== undefined && options.url.length > 0) {
-      await caller.call(ReticleTool.NAVIGATE, { url: options.url, ...pin });
+      const navigated = await caller.call(ReticleTool.NAVIGATE, { url: options.url, ...pin });
+      // A document replacement can reconnect the SDK under a NEW id. `navigate` already waited
+      // for that arrival and names it; asserting against the stale pinned id is how a correct
+      // navigation came back "no connected session with id".
+      const arrived = payloadOf(navigated)?.['sessionId'];
+      if ('string' === typeof arrived && arrived.length > 0) target = { sessionId: arrived };
     }
-    const result = await caller.call(ReticleTool.ASSERT, { predicate: options.predicate, ...pin });
+    // The retry window starts AFTER navigate's own arrival wait: when navigate already spent its
+    // budget and answered `confirmed:false`, the page may still be on its way, and a deadline
+    // measured from before navigate would leave zero retries for exactly the slow reload this is for.
+    const retry: ReloadRetry = {
+      deadline: now() + (options.timeoutMs ?? RELOAD_RETRY_TIMEOUT_MS),
+      now,
+      sleep,
+    };
+    const result = await assertAcrossReload(caller, options.predicate, target, retry);
     const refusal = refusalText(result);
     if (refusal !== undefined) {
       return { code: 1, lines: [`verified: unknown`, refusal] };
