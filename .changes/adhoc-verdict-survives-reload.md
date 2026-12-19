@@ -1,0 +1,3 @@
+### Fixed
+
+- **`@reticlehq/server` — one-shot `verify <url> --expect` reported `unknown` for a healthy page that merely reloaded.** The command navigates and then asserts, but navigation tears the page's SDK socket down; the assert landed in the gap before the page reconnected and came back "no browser session connected", which reads as an app that is not running. The sequence now retries `reticle_assert` only on transient disconnects while the page comes back (bounded by `--timeout`, default 5s), targets the session navigate observed arrive when the page reconnects under a new id, and still reports every real failure immediately.

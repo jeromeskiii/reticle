@@ -542,6 +542,7 @@ export function handleVerify(parsed: {
           ...(parsed.url !== undefined && '' !== parsed.url ? { url: parsed.url } : {}),
           predicate: parsed.expect,
           ...(parsed.sessionId === undefined ? {} : { sessionId: parsed.sessionId }),
+          ...(parsed.timeoutMs === undefined ? {} : { timeoutMs: parsed.timeoutMs }),
           ...((t: string | undefined) => (t === undefined || 0 === t.length ? {} : { token: t }))(
             readOrCreatePairingTokenSync(defaultPairingTokenDir()),
           ),

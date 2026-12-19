@@ -183,3 +183,250 @@ describe('a verdict carried as text, not structured content', () => {
     expect(result.code).toBe(1);
   });
 });
+
+/**
+ * The navigate reloads the page, and the assert right after it can land in the gap.
+ *
+ * `adhoc-verdict.daemon.test.ts` is the end-to-end proof on a real daemon (a real WebSocket drops
+ * and re-HELLOs the way an SDK does across a reload). These pin the retry loop's decisions with a
+ * fake clock: which refusals are worth another ask, which are answers, and what the budget bounds.
+ */
+describe('a reload that takes the session away between navigate and assert', () => {
+  const transient = (message: string) => ({
+    isError: true,
+    content: [{ type: 'text', text: JSON.stringify({ error: message }) }],
+  });
+
+  function fakeClock(): {
+    now: () => number;
+    sleep: (ms: number) => Promise<void>;
+    elapsed: () => number;
+  } {
+    let t = 0;
+    return {
+      now: () => t,
+      sleep: (ms) => {
+        t += ms;
+        return Promise.resolve();
+      },
+      elapsed: () => t,
+    };
+  }
+
+  it('retries a transient disconnect and returns the proof from the returning page', async () => {
+    let attempts = 0;
+    const tool: ToolCaller = {
+      call: (name) => {
+        if (name === ReticleTool.NAVIGATE) {
+          return Promise.resolve({
+            structuredContent: { ok: true, confirmed: true, sessionId: 's-page' },
+          });
+        }
+        attempts += 1;
+        return Promise.resolve(
+          attempts < 3
+            ? transient('session disconnected')
+            : { structuredContent: { verified: 'yes' } },
+        );
+      },
+      close: () => Promise.resolve(),
+    };
+    const time = fakeClock();
+    const result = await runAdhocVerdict({
+      port: 4400,
+      url: 'http://localhost:3000/',
+      predicate: { kind: 'text', contains: 'Dashboard' },
+      connect: () => Promise.resolve(tool),
+      now: time.now,
+      sleep: time.sleep,
+    });
+    expect(result.code).toBe(0);
+    expect(result.lines[0]).toBe('verified: yes');
+    expect(attempts, 'one retry per interval until the page is back').toBe(3);
+    expect(time.elapsed()).toBeGreaterThan(0);
+  });
+
+  it('retries a momentary empty session map too, not only a dropped socket', async () => {
+    let attempts = 0;
+    const tool: ToolCaller = {
+      call: (name) => {
+        if (name === ReticleTool.NAVIGATE) return Promise.resolve({});
+        attempts += 1;
+        return Promise.resolve(
+          attempts < 2
+            ? transient('no browser session connected, but one WAS connected earlier')
+            : { structuredContent: { verified: 'yes' } },
+        );
+      },
+      close: () => Promise.resolve(),
+    };
+    const time = fakeClock();
+    const result = await runAdhocVerdict({
+      port: 4400,
+      url: 'http://localhost:3000/',
+      predicate: { kind: 'text', contains: 'x' },
+      connect: () => Promise.resolve(tool),
+      sleep: time.sleep,
+      now: time.now,
+    });
+    expect(result.code).toBe(0);
+    expect(attempts).toBe(2);
+  });
+
+  it('gets the full retry window after navigate already spent its own arrival wait', async () => {
+    let t = 0;
+    let attempts = 0;
+    const tool: ToolCaller = {
+      call: (name) => {
+        if (name === ReticleTool.NAVIGATE) {
+          // Navigate exhausted its own wait and answered confirmed:false because the page was slow.
+          t += 600;
+          return Promise.resolve({
+            structuredContent: { ok: true, confirmed: false, waitedMs: 600 },
+          });
+        }
+        attempts += 1;
+        return Promise.resolve(
+          attempts < 2
+            ? transient('no browser session connected')
+            : { structuredContent: { verified: 'yes' } },
+        );
+      },
+      close: () => Promise.resolve(),
+    };
+    const result = await runAdhocVerdict({
+      port: 4400,
+      url: 'http://localhost:3000/slow',
+      predicate: { kind: 'text', contains: 'x' },
+      timeoutMs: 500,
+      connect: () => Promise.resolve(tool),
+      now: () => t,
+      sleep: (ms) => {
+        t += ms;
+        return Promise.resolve();
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(attempts).toBe(2);
+  });
+
+  it('targets the session navigate saw arrive instead of the stale pinned id', async () => {
+    const calls: { name: string; args: unknown }[] = [];
+    const tool: ToolCaller = {
+      call: (name, args) => {
+        calls.push({ name, args });
+        if (name === ReticleTool.NAVIGATE) {
+          return Promise.resolve({
+            structuredContent: { ok: true, confirmed: true, sessionId: 's-new' },
+          });
+        }
+        return Promise.resolve({ structuredContent: { verified: 'yes' } });
+      },
+      close: () => Promise.resolve(),
+    };
+    await runAdhocVerdict({
+      port: 4400,
+      url: 'http://localhost:3000/dashboard',
+      predicate: { kind: 'text', contains: 'x' },
+      sessionId: 's-old',
+      connect: () => Promise.resolve(tool),
+      sleep: fakeClock().sleep,
+      now: fakeClock().now,
+    });
+    expect(calls[0]?.args).toMatchObject({ sessionId: 's-old' });
+    expect(calls[1]?.args, 'the returning session is the one navigate named').toMatchObject({
+      sessionId: 's-new',
+    });
+  });
+
+  it('reads an arrival carried as text, not structured content', async () => {
+    const calls: { name: string; args: unknown }[] = [];
+    const tool: ToolCaller = {
+      call: (name, args) => {
+        calls.push({ name, args });
+        if (name === ReticleTool.NAVIGATE) {
+          return Promise.resolve({
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({ ok: true, confirmed: true, sessionId: 's-new' }),
+              },
+            ],
+          });
+        }
+        return Promise.resolve({ structuredContent: { verified: 'yes' } });
+      },
+      close: () => Promise.resolve(),
+    };
+    await runAdhocVerdict({
+      port: 4400,
+      url: 'http://localhost:3000/dashboard',
+      predicate: { kind: 'text', contains: 'x' },
+      connect: () => Promise.resolve(tool),
+      sleep: fakeClock().sleep,
+      now: fakeClock().now,
+    });
+    expect(calls[1]?.args).toMatchObject({ sessionId: 's-new' });
+  });
+
+  it('gives up at the budget rather than retrying a page that never comes back', async () => {
+    let attempts = 0;
+    const tool: ToolCaller = {
+      call: (name) => {
+        if (name === ReticleTool.NAVIGATE) return Promise.resolve({});
+        attempts += 1;
+        return Promise.resolve(transient("no connected session with id 's-old'"));
+      },
+      close: () => Promise.resolve(),
+    };
+    const time = fakeClock();
+    const result = await runAdhocVerdict({
+      port: 4400,
+      url: 'http://localhost:3000/',
+      predicate: { kind: 'text', contains: 'x' },
+      timeoutMs: 500,
+      connect: () => Promise.resolve(tool),
+      now: time.now,
+      sleep: time.sleep,
+    });
+    expect(result.code).toBe(1);
+    expect(result.lines.join('\n')).toContain('verified: unknown');
+    expect(attempts).toBeGreaterThan(1);
+    expect(time.elapsed(), 'the retries spend the budget, never run past it').toBe(500);
+  });
+
+  const notTransient: [string, unknown][] = [
+    [
+      'a failed predicate',
+      { structuredContent: { verified: 'no', verifiedReason: 'assertion_failed' } },
+    ],
+    [
+      'a refusal that is not about the reload',
+      {
+        isError: true,
+        content: [{ type: 'text', text: JSON.stringify({ error: 'invalid predicate' }) }],
+      },
+    ],
+  ];
+  it.each(notTransient)('does not retry %s', async (_label, answer) => {
+    let attempts = 0;
+    const tool: ToolCaller = {
+      call: (name) => {
+        if (name === ReticleTool.NAVIGATE) return Promise.resolve({});
+        attempts += 1;
+        return Promise.resolve(answer);
+      },
+      close: () => Promise.resolve(),
+    };
+    const result = await runAdhocVerdict({
+      port: 4400,
+      url: 'http://localhost:3000/',
+      predicate: { kind: 'text', contains: 'x' },
+      connect: () => Promise.resolve(tool),
+      sleep: fakeClock().sleep,
+      now: fakeClock().now,
+    });
+    expect(result.code).toBe(1);
+    expect(attempts).toBe(1);
+  });
+});
