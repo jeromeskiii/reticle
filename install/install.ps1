@@ -27,6 +27,7 @@ $ReticlePkg = '@reticlehq/server'
 # The floor the package declares in `engines`. Repeated here because nothing can read package.json
 # before Node exists; `engines` stays the source of truth and this is the pre-Node echo of it.
 $NodeMinMajor = 20
+$NodeMinMinor = 11
 $StateDir = if ($env:RETICLE_STATE_DIR) { $env:RETICLE_STATE_DIR } else { Join-Path $HOME '.reticle' }
 
 function Say([string]$Message) { [Console]::Error.WriteLine($Message) }
@@ -62,7 +63,7 @@ function Check-Node {
   if (-not $node) {
     Note-Failure 'runtime_ready' 'no_node'
     Die @(
-      "Node $NodeMinMajor+ is required and no 'node' was found.",
+      "Node $NodeMinMajor.$NodeMinMinor+ is required and no 'node' was found.",
       '',
       '  winget  winget install OpenJS.NodeJS.LTS',
       '  any     https://nodejs.org/en/download',
@@ -78,11 +79,21 @@ function Check-Node {
   # `split(.)` and died on a syntax error; and `2>$null` on a native command wraps stderr in an
   # ErrorRecord, which under $ErrorActionPreference = 'Stop' throws. Passing no quoted argument at
   # all avoids both, and `v24.21.0` is a shape that does not need a JS expression to read.
+  # Both segments against the floor in server/package.json `engines` (>=20.11): a major-only check
+  # lets 20.0-20.10 through and npm then refuses on engines.
   $major = 0
-  try { $major = [int]((& node -v).TrimStart('v').Split('.')[0]) } catch { $major = 0 }
-  if ($major -lt $NodeMinMajor) {
+  $minor = 0
+  try {
+    $parts = (& node -v).TrimStart('v').Split('.')
+    $major = [int]$parts[0]
+    $minor = [int]$parts[1]
+  } catch {
+    $major = 0
+    $minor = 0
+  }
+  if ($major -lt $NodeMinMajor -or ($major -eq $NodeMinMajor -and $minor -lt $NodeMinMinor)) {
     Note-Failure 'runtime_ready' 'node_too_old'
-    Die @("Node $major is too old -- Reticle needs $NodeMinMajor or newer.")
+    Die @("Node $major.$minor is too old -- Reticle needs $NodeMinMajor.$NodeMinMinor or newer.")
   }
 }
 
