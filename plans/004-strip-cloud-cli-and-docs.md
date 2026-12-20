@@ -47,7 +47,7 @@ export const isCloudCommand = (cmd: string | undefined): boolean =>
   cmd !== undefined && CLOUD_COMMANDS.has(cmd);
 ```
 
-- `server/src/command/cli/cloud-login.ts` (10 KB) — `cmdLogin` / `cmdLogout`, device flow + email code flow; imports `cloud-kit.ts`, `auth/device-flow.ts`, `auth/cloud-session.ts`.
+- `server/src/command/cli/cloud-login.ts` (10 KB) — `cmdLogin` / `cmdLogout`, device flow + email code flow; imports `server/src/command/cli/cloud-kit.ts`, `server/src/command/cli/auth/device-flow.ts`, `server/src/command/cli/auth/cloud-session.ts`.
 - `server/src/command/cli/cloud-kit.ts` (5.7 KB) — shared CLI helpers (`DEFAULT_URL`, `RETICLE_DIR`, `SESSION_FILE`, `CREDENTIALS_FILE`, `home`, `err`, `hint`, `emit`, `readJson`, `flags`, `readSession`, `readSessionFor`, `baseUrl`, `bearer`, `api`). Only imported by `cloud-cli.ts`, `cloud-login.ts`, and `server/src/memory/cloud/account-state.ts` (one constant — see coupling below).
 - `server/src/command/cli/auth/cloud-keystore.ts` (5.3 KB), `server/src/command/cli/auth/cloud-session.ts` (2.8 KB), `server/src/command/cli/auth/device-flow.ts` (2.4 KB) — imported only by the cloud CLI modules above.
 
